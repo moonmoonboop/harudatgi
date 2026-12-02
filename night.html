@@ -94,6 +94,7 @@ input[type="text"]::placeholder { color: rgba(170, 163, 209, .5); font-size: 16p
 .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 0 18px 10px; }
 .steps span { font-size: 11.5px; text-align: center; color: var(--muted); padding-top: 7px; border-top: 3px solid rgba(201, 184, 255, .18); }
 .steps span.on { color: var(--ink); border-top-color: var(--violet); font-weight: 700; }
+.log > * { flex-shrink: 0; }
 .log { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 14px; display: flex; flex-direction: column; gap: 10px; }
 .bubble { max-width: 84%; padding: 11px 14px; border-radius: 18px; font-size: 15.5px; line-height: 1.55; white-space: pre-wrap; animation: rise .25s ease-out; }
 .bubble.ai { background: rgba(255, 255, 255, .09); border-top-left-radius: 5px; align-self: flex-start; }
@@ -200,7 +201,7 @@ input[type="text"]::placeholder { color: rgba(170, 163, 209, .5); font-size: 16p
       <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       <div>
         <b>소리를 켜 주세요</b>
-        <span>하루닫기가 목소리로 말을 걸어요. 마이크 버튼을 누르면 말로 대답할 수 있어요. 글로 적어도 괜찮아요.</span>
+        <span>하루닫기가 목소리로 말을 걸어요. 마이크는 계속 켜져 있어서, 말이 끝나면 1초 뒤에 하루닫기가 대답해요. 글로 적어도 괜찮아요.</span>
       </div>
     </div>
 
@@ -250,7 +251,7 @@ input[type="text"]::placeholder { color: rgba(170, 163, 209, .5); font-size: 16p
     <div class="dock" id="dock">
       <div class="status" id="status"></div>
       <form class="composer" id="composer">
-        <button class="mic" type="button" id="micBtn" aria-label="말로 대답하기" aria-pressed="false">
+        <button class="mic" type="button" id="micBtn" aria-label="마이크 켜기/끄기" aria-pressed="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         </button>
         <textarea id="msg" rows="1" placeholder="말하거나 적어 주세요" aria-label="메시지"></textarea>
@@ -359,71 +360,116 @@ var CONFIG = {
   }
 
   /* ---------- voice out: the AI speaks ---------- */
-  var synth = null;
+  var synth = null, speaking = false;
   try { synth = window.speechSynthesis || null; } catch (e) {}
+  /* 기기에 있는 한국어 목소리 중 가장 자연스러운 것을 고른다 */
   function koVoice() {
-    try { var vs = synth.getVoices(); for (var i = 0; i < vs.length; i++) { if (/^ko/i.test(vs[i].lang)) { return vs[i]; } } } catch (e) {}
-    return null;
-  }
-  function speak(text) {
-    if (!synth || !state.sound || !text) { return; }
     try {
+      var vs = synth.getVoices().filter(function (v) { return /^ko/i.test(v.lang); });
+      var rank = function (v) {
+        var n = v.name || "";
+        if (/natural|neural/i.test(n)) { return 5; }
+        if (/premium|enhanced|고급|프리미엄/i.test(n)) { return 4; }
+        if (/google|siri/i.test(n)) { return 3; }
+        return v.localService ? 1 : 2;
+      };
+      vs.sort(function (x, y) { return rank(y) - rank(x); });
+      return vs[0] || null;
+    } catch (e) { return null; }
+  }
+  try { if (synth) { synth.getVoices(); synth.onvoiceschanged = function () {}; } } catch (e) {}
+  function speak(text, done) {
+    var finished = false, guard = null;
+    function fin() {
+      if (finished) { return; }
+      finished = true; speaking = false; clearTimeout(guard); setStatus("idle");
+      if (done) { done(); }
+    }
+    if (!synth || !state.sound || !text) { if (done) { setTimeout(done, 0); } return; }
+    try {
+      pauseListening();
       synth.cancel();
       var u = new SpeechSynthesisUtterance(text);
-      u.lang = "ko-KR"; u.rate = 0.95;
+      u.lang = "ko-KR"; u.rate = 1; u.pitch = 1;
       var v = koVoice(); if (v) { u.voice = v; }
-      u.onstart = function () { setStatus("speaking"); };
-      u.onend = u.onerror = function () { setStatus("idle"); };
+      u.onend = fin; u.onerror = fin;
+      speaking = true; setStatus("speaking");
       synth.speak(u);
-    } catch (e) {}
+      guard = setTimeout(fin, 3000 + text.length * 230);   /* 끝났다는 신호가 안 오는 브라우저 대비 */
+    } catch (e) { fin(); }
   }
   function hush() { try { if (synth) { synth.cancel(); } } catch (e) {} }
 
-  /* ---------- voice in: the person speaks ---------- */
+  /* ---------- voice in: the mic stays on; 1 second of silence sends ---------- */
   var Rec = null;
   try { Rec = window.SpeechRecognition || window.webkitSpeechRecognition || null; } catch (e) {}
-  var rec = null, listening = false, micBlocked = false;
+  var IS_ANDROID = /Android/i.test(navigator.userAgent);
+  var handsFree = !!Rec, rec = null, listening = false, micBlocked = false, silenceTimer = null, restarts = 0, restartWindow = 0;
   var micBtn = $("micBtn"), statusEl = $("status"), msg = $("msg");
   if (!Rec) { micBtn.hidden = true; }
 
   function setStatus(mode) {
     var t = "", live = false;
     if (mode === "speaking") { t = "하루닫기가 말하고 있어요. 소리가 안 들리면 볼륨을 올려 주세요."; live = true; }
-    else if (mode === "listening") { t = "듣고 있어요. 다 말하면 마이크를 한 번 더 눌러요."; live = true; }
     else if (mode === "thinking") { t = "생각하는 중이에요."; }
-    else if (micBlocked) { t = "마이크를 쓸 수 없어요. 글로 적어 주세요."; }
+    else if (listening) { t = "듣고 있어요. 편하게 말해 주세요. 말이 끝나면 1초 뒤에 대답해요."; live = true; }
+    else if (micBlocked) { t = "마이크를 쓸 수 없어요. 브라우저에서 마이크를 허용하거나 글로 적어 주세요."; }
     else if (!Rec) { t = "이 브라우저는 음성 입력이 안 돼요. 글로 적어 주세요. (Chrome이나 Safari에서는 말로 할 수 있어요)"; }
-    else { t = "마이크를 누르고 말하거나, 글로 적어 주세요."; }
+    else if (!handsFree) { t = "마이크가 꺼져 있어요. 마이크를 눌러 켜거나 글로 적어 주세요."; }
+    else { t = "마이크를 준비하고 있어요."; }
     statusEl.textContent = t; statusEl.className = "status" + (live ? " live" : "");
+    micBtn.classList.toggle("on", listening); micBtn.setAttribute("aria-pressed", String(handsFree));
   }
-  function stopListening() { try { if (rec) { rec.stop(); } } catch (e) {} }
+  function canListen() {
+    return !!Rec && handsFree && !micBlocked && !busy && !speaking && !!state.startAt && !state.closed &&
+      state.stage !== "close" && state.stage !== "crisis" && !$("screenChat").hidden;
+  }
+  function pauseListening() {
+    clearTimeout(silenceTimer);
+    if (rec) { var r = rec; rec = null; try { r.onresult = null; r.onend = null; r.onerror = null; r.abort(); } catch (e) {} }
+    listening = false;
+  }
   function startListening() {
-    if (!Rec || busy) { return; }
-    hush();
-    var heard = "";
+    if (listening) { return; }
+    if (!canListen()) { setStatus("idle"); return; }
+    var heard = "", sent = false, mine;
     try {
-      rec = new Rec(); rec.lang = "ko-KR"; rec.interimResults = true; rec.continuous = false;
-      rec.onresult = function (e) {
+      mine = rec = new Rec();
+      mine.lang = "ko-KR"; mine.interimResults = true; mine.continuous = !IS_ANDROID;
+      mine.onresult = function (e) {
         var t = ""; for (var i = 0; i < e.results.length; i++) { t += e.results[i][0].transcript; }
-        heard = t; msg.value = t; grow();
+        heard = t.trim(); msg.value = heard; grow();
+        clearTimeout(silenceTimer);
+        if (heard) { silenceTimer = setTimeout(function () { if (sent) { return; } sent = true; submitText(heard, true); }, 1000); }
       };
-      rec.onerror = function (e) {
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") { micBlocked = true; micBtn.hidden = true; }
+      mine.onerror = function (e) {
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") { micBlocked = true; handsFree = false; }
       };
-      rec.onend = function () {
-        listening = false; micBtn.classList.remove("on"); micBtn.setAttribute("aria-pressed", "false"); setStatus("idle");
-        if (heard.trim()) { submitText(heard, true); }
+      mine.onend = function () {
+        if (rec !== mine) { return; }
+        rec = null; listening = false; clearTimeout(silenceTimer);
+        if (!sent && heard) { sent = true; submitText(heard, true); return; }
+        setStatus("idle");
+        if (canListen()) {
+          var now = Date.now();
+          if (now - restartWindow > 10000) { restartWindow = now; restarts = 0; }
+          if (++restarts <= 12) { setTimeout(startListening, 350); } else { handsFree = false; setStatus("idle"); }
+        }
       };
-      rec.start();
-      listening = true; micBtn.classList.add("on"); micBtn.setAttribute("aria-pressed", "true"); setStatus("listening");
-    } catch (e) { listening = false; micBlocked = true; micBtn.hidden = true; setStatus("idle"); }
+      mine.start();
+      listening = true; setStatus("idle");
+    } catch (e) { rec = null; listening = false; setStatus("idle"); }
   }
-  micBtn.addEventListener("click", function () { if (listening) { stopListening(); } else { startListening(); } });
+  micBtn.addEventListener("click", function () {
+    if (micBlocked) { micBlocked = false; }
+    handsFree = !handsFree; restarts = 0;
+    if (handsFree) { hush(); startListening(); } else { pauseListening(); setStatus("idle"); }
+  });
 
   $("soundBtn").addEventListener("click", function () {
     state.sound = !state.sound;
     this.setAttribute("aria-pressed", String(state.sound)); this.textContent = state.sound ? "소리 켜짐" : "소리 꺼짐";
-    if (!state.sound) { hush(); setStatus("idle"); }
+    if (!state.sound) { hush(); }
     save();
   });
 
@@ -466,7 +512,7 @@ var CONFIG = {
       state.history = [{ role: "model", text: first }];
       state.lastVisible = Date.now();
       log("start", {});
-      save(); enterChat(); speak(first);
+      save(); enterChat(); speak(first, startListening);
     });
   });
 
@@ -499,6 +545,12 @@ var CONFIG = {
     var b = el("div", "plan-body"); b.appendChild(el("span", "dawn")); b.appendChild(el("div", "plan-line", state.plan)); c.appendChild(b);
     logBox.appendChild(c); scrollDown();
   }
+  function answerActivity(ok) {
+    if (state.activityAnswered || state.activity === "none") { return; }
+    state.activityAnswered = true; state.activityAccepted = ok;
+    log("activity", { activity: state.activity, activity_accept: ok }); save();
+    renderActivity();
+  }
   function renderActivity() {
     var old = $("actCard"); if (old) { old.remove(); }
     var info = ACTIVITY[state.activity]; if (!info) { return; }
@@ -508,16 +560,14 @@ var CONFIG = {
     orb.appendChild(el("i")); b.appendChild(orb);
     txt.appendChild(el("div", "act-name", info[0])); txt.appendChild(el("div", "act-how", info[1])); b.appendChild(txt);
     c.appendChild(b);
-    if (!state.activityAnswered) {
+    if (state.activityAnswered) {
+      c.appendChild(el("div", "plan-note", state.activityAccepted ? "좋아요. 대화를 마치고 해 봐요." : "괜찮아요. 오늘은 쉬어 가요."));
+    } else {
       var row = el("div", "row"), yes = el("button", "btn", "해 볼게요"), no = el("button", "btn ghost", "오늘은 건너뛸게요");
       yes.type = "button"; no.type = "button";
-      var answer = function (ok) {
-        state.activityAnswered = true; row.remove();
-        c.appendChild(el("div", "plan-note", ok ? "좋아요. 대화를 마치고 해 봐요." : "괜찮아요. 오늘은 쉬어 가요."));
-        log("activity", { activity: state.activity, activity_accept: ok }); save();
-      };
-      yes.addEventListener("click", function () { answer(true); }); no.addEventListener("click", function () { answer(false); });
+      yes.addEventListener("click", function () { answerActivity(true); }); no.addEventListener("click", function () { answerActivity(false); });
       row.appendChild(yes); row.appendChild(no); c.appendChild(row);
+      c.appendChild(el("div", "plan-note", "말로 대답해도 돼요."));
     }
     logBox.appendChild(c); scrollDown();
   }
@@ -577,7 +627,7 @@ var CONFIG = {
   }
   function setBusy(on) { busy = on; $("sendBtn").disabled = on; micBtn.disabled = on; }
   function ask() {
-    setBusy(true); setStatus("thinking");
+    pauseListening(); setBusy(true); setStatus("thinking");
     var typing = el("div", "typing"); typing.appendChild(el("i")); typing.appendChild(el("i")); typing.appendChild(el("i"));
     logBox.appendChild(typing); scrollDown();
 
@@ -592,7 +642,7 @@ var CONFIG = {
     }
     req.then(function (res) {
       typing.remove(); setBusy(false); setStatus("idle");
-      if (!res.ok || !res.data) { showRetry(res.error); return; }
+      if (!res.ok || !res.data) { showRetry(res.error); startListening(); return; }
       handle(res.data);
     });
   }
@@ -604,6 +654,8 @@ var CONFIG = {
     r.appendChild(b); logBox.appendChild(r); scrollDown();
   }
   function handle(d) {
+    /* 활동을 막 제안한 답에서는 아직 닫지 않는다 (대답을 들은 뒤에 닫는다) */
+    if (d.stage === "close" && d.activity !== "none" && d.activity !== state.activity) { d.stage = "activity"; }
     state.history.push({ role: "model", text: d.reply });
     addBubble("model", d.reply);
     state.stage = d.stage;
@@ -622,15 +674,17 @@ var CONFIG = {
       state.plan = d.plan; renderPlan();
       if (state.logged.plan !== d.plan) { state.logged.plan = d.plan; log("plan", { plan: d.plan }); }
     }
-    if (d.activity !== "none" && d.activity !== state.activity) {
+    if (d.activity !== "none" && d.activity !== state.activity && !state.activityAnswered) {
       state.activity = d.activity; state.activityAnswered = false; renderActivity();
     }
     setSteps();
     if (d.stage === "crisis") { log("crisis", {}); renderCrisis(); speak(d.reply + " 자살예방상담전화 일공구, 정신건강위기상담전화 일오칠칠, 공일구구."); }
-    else {
-      speak(d.reply);
-      if (d.stage === "close") { $("dock").hidden = true; $("closeBar").hidden = false; scrollDown(); }
+    else if (d.stage === "close") {
+      $("dock").hidden = true; $("closeBar").hidden = false; scrollDown();
+      /* 마무리 말이 끝나면 잠시 뒤 닫는 화면으로 넘어간다 */
+      speak(d.reply, function () { setTimeout(function () { if (!state.closed) { enterClose(true); } }, state.sound ? 1200 : 4500); });
     }
+    else { speak(d.reply, startListening); }
     save();
   }
 
@@ -638,7 +692,12 @@ var CONFIG = {
   function submitText(text, byVoice) {
     text = String(text || "").trim();
     if (!text || busy) { return; }
-    hush();
+    pauseListening(); hush();
+    if (state.activity !== "none" && !state.activityAnswered) {
+      var saysNo = /(아니|싫|건너|안\s?할|못\s?할|패스|다음에)/.test(text);
+      var saysYes = /(네|넵|응|예|좋아|그래|해\s?볼|할게|알겠)/.test(text);
+      if (saysNo) { answerActivity(false); } else if (saysYes) { answerActivity(true); }
+    }
     msg.value = ""; grow();
     if (byVoice) { state.voiceTurns += 1; }
     state.history.push({ role: "user", text: text.slice(0, 1500) });
@@ -650,13 +709,13 @@ var CONFIG = {
   });
   $("composer").addEventListener("submit", function (e) {
     e.preventDefault();
-    if (listening) { stopListening(); return; }
     submitText(msg.value, false);
   });
 
   /* ---------- close ---------- */
   $("closeBtn").addEventListener("click", function () { enterClose(true); });
   function enterClose(first) {
+    pauseListening();
     if (first) {
       if (state.lastVisible) { state.visibleMs += Date.now() - state.lastVisible; state.lastVisible = 0; }
       log("close", {});
@@ -679,7 +738,7 @@ var CONFIG = {
     if (saved && saved.session && Date.now() - saved.startAt < 40 * 60 * 1000) {
       state = saved;
       if (state.closed) { enterClose(false); }
-      else { state.lastVisible = Date.now(); enterChat(); if (state.history[state.history.length - 1].role === "user") { ask(); } }
+      else { state.lastVisible = Date.now(); enterChat(); if (state.history[state.history.length - 1].role === "user") { ask(); } else { startListening(); } }
     }
   } catch (e) {}
 })();
