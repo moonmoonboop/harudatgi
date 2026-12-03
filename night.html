@@ -378,33 +378,51 @@ var CONFIG = {
     } catch (e) { return null; }
   }
   try { if (synth) { synth.getVoices(); synth.onvoiceschanged = function () {}; } } catch (e) {}
+  var speakId = 0, KNUM = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+  /* 화면 글을 말하기 좋은 글로: 4-7-8 → 사 칠 팔, 괄호와 기호 제거 */
+  function spoken(text) {
+    return String(text)
+      .replace(/(\d)\s*-\s*(\d)\s*-\s*(\d)/g, function (m, a, b, c) { return KNUM[a] + " " + KNUM[b] + " " + KNUM[c]; })
+      .replace(/[()\[\]"'“”‘’*#~]/g, " ").replace(/\s+/g, " ").trim();
+  }
   function speak(text, done) {
-    var finished = false, guard = null;
+    var finished = false, guard = null, my = ++speakId;
     function fin() {
       if (finished) { return; }
-      finished = true; speaking = false; clearTimeout(guard); setStatus("idle");
+      finished = true; clearTimeout(guard);
+      if (my === speakId) { speaking = false; setStatus("idle"); }
       if (done) { done(); }
     }
     if (!synth || !state.sound || !text) { if (done) { setTimeout(done, 0); } return; }
     try {
       pauseListening();
       synth.cancel();
-      var u = new SpeechSynthesisUtterance(text);
-      u.lang = "ko-KR"; u.rate = 1; u.pitch = 1;
-      var v = koVoice(); if (v) { u.voice = v; }
-      u.onend = fin; u.onerror = fin;
+      /* 문장 단위로 끊어 읽으면 억양과 쉼이 더 자연스럽다 */
+      var clean = spoken(text);
+      var parts = (clean.match(/[^.?!…]+[.?!…]*\s*/g) || [clean]).map(function (p) { return p.trim(); }).filter(function (p) { return p; });
+      var voice = koVoice(), i = 0;
+      var next = function () {
+        if (finished) { return; }
+        if (my !== speakId || i >= parts.length) { fin(); return; }
+        var u = new SpeechSynthesisUtterance(parts[i++]);
+        u.lang = "ko-KR"; u.rate = 0.97; u.pitch = 1;
+        if (voice) { u.voice = voice; }
+        u.onend = function () { setTimeout(next, 140); };
+        u.onerror = fin;
+        synth.speak(u);
+      };
       speaking = true; setStatus("speaking");
-      synth.speak(u);
-      guard = setTimeout(fin, 3000 + text.length * 230);   /* 끝났다는 신호가 안 오는 브라우저 대비 */
+      guard = setTimeout(fin, 4000 + clean.length * 260);   /* 끝났다는 신호가 안 오는 브라우저 대비 */
+      next();
     } catch (e) { fin(); }
   }
-  function hush() { try { if (synth) { synth.cancel(); } } catch (e) {} }
+  function hush() { speakId++; speaking = false; try { if (synth) { synth.cancel(); } } catch (e) {} }
 
   /* ---------- voice in: the mic stays on; 1 second of silence sends ---------- */
   var Rec = null;
   try { Rec = window.SpeechRecognition || window.webkitSpeechRecognition || null; } catch (e) {}
   var IS_ANDROID = /Android/i.test(navigator.userAgent);
-  var handsFree = !!Rec, rec = null, listening = false, micBlocked = false, silenceTimer = null, restarts = 0, restartWindow = 0;
+  var handsFree = !!Rec, tapMode = false, rec = null, listening = false, micBlocked = false, silenceTimer = null, restarts = 0, restartWindow = 0;
   var micBtn = $("micBtn"), statusEl = $("status"), msg = $("msg");
   if (!Rec) { micBtn.hidden = true; }
 
@@ -415,6 +433,7 @@ var CONFIG = {
     else if (listening) { t = "듣고 있어요. 편하게 말해 주세요. 말이 끝나면 1초 뒤에 대답해요."; live = true; }
     else if (micBlocked) { t = "마이크를 쓸 수 없어요. 브라우저에서 마이크를 허용하거나 글로 적어 주세요."; }
     else if (!Rec) { t = "이 브라우저는 음성 입력이 안 돼요. 글로 적어 주세요. (Chrome이나 Safari에서는 말로 할 수 있어요)"; }
+    else if (tapMode) { t = "마이크를 누르고 말해 주세요. 말이 끝나면 1초 뒤에 대답해요."; }
     else if (!handsFree) { t = "마이크가 꺼져 있어요. 마이크를 눌러 켜거나 글로 적어 주세요."; }
     else { t = "마이크를 준비하고 있어요."; }
     statusEl.textContent = t; statusEl.className = "status" + (live ? " live" : "");
@@ -429,8 +448,31 @@ var CONFIG = {
     if (rec) { var r = rec; rec = null; try { r.onresult = null; r.onend = null; r.onerror = null; r.abort(); } catch (e) {} }
     listening = false;
   }
-  function startListening() {
+  /* 시작 버튼을 누른 순간에 마이크 허용을 받아 둔다 (iPhone은 누른 직후에만 허용 창이 뜬다) */
+  function primeMic() {
+    return new Promise(function (resolve) {
+      if (!Rec || !handsFree) { resolve(); return; }
+      var doneOnce = false, p;
+      var finish = function () { if (doneOnce) { return; } doneOnce = true; resolve(); };
+      try {
+        p = rec = new Rec(); p.lang = "ko-KR";
+        p.onstart = finish;
+        p.onerror = function (e) { if (e.error === "not-allowed" || e.error === "service-not-allowed") { micBlocked = true; handsFree = false; } finish(); };
+        p.onend = function () { if (rec === p) { rec = null; } finish(); };
+        p.start();
+        /* 허용 창이 떠 있는 동안은 더 기다린다 */
+        var wait = setTimeout(finish, 6000);
+        try {
+          navigator.permissions.query({ name: "microphone" }).then(function (st) {
+            if (st.state === "prompt") { clearTimeout(wait); setTimeout(finish, 30000); }
+          }, function () {});
+        } catch (e2) {}
+      } catch (e) { rec = null; finish(); }
+    });
+  }
+  function startListening(byTap) {
     if (listening) { return; }
+    if (tapMode && byTap !== true) { setStatus("idle"); return; }
     if (!canListen()) { setStatus("idle"); return; }
     var heard = "", sent = false, mine;
     try {
@@ -443,14 +485,17 @@ var CONFIG = {
         if (heard) { silenceTimer = setTimeout(function () { if (sent) { return; } sent = true; submitText(heard, true); }, 1000); }
       };
       mine.onerror = function (e) {
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") { micBlocked = true; handsFree = false; }
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          /* 직접 눌렀는데도 막히면 권한 거부, 자동으로 켜다 막히면 '눌러서 말하기'로 바꾼다 */
+          if (byTap === true) { micBlocked = true; handsFree = false; } else { tapMode = true; }
+        }
       };
       mine.onend = function () {
         if (rec !== mine) { return; }
         rec = null; listening = false; clearTimeout(silenceTimer);
         if (!sent && heard) { sent = true; submitText(heard, true); return; }
         setStatus("idle");
-        if (canListen()) {
+        if (canListen() && !tapMode) {
           var now = Date.now();
           if (now - restartWindow > 10000) { restartWindow = now; restarts = 0; }
           if (++restarts <= 12) { setTimeout(startListening, 350); } else { handsFree = false; setStatus("idle"); }
@@ -461,9 +506,9 @@ var CONFIG = {
     } catch (e) { rec = null; listening = false; setStatus("idle"); }
   }
   micBtn.addEventListener("click", function () {
-    if (micBlocked) { micBlocked = false; }
-    handsFree = !handsFree; restarts = 0;
-    if (handsFree) { hush(); startListening(); } else { pauseListening(); setStatus("idle"); }
+    restarts = 0;
+    if (listening) { pauseListening(); if (!tapMode) { handsFree = false; } setStatus("idle"); }
+    else { micBlocked = false; handsFree = true; hush(); startListening(true); }
   });
 
   $("soundBtn").addEventListener("click", function () {
@@ -501,7 +546,9 @@ var CONFIG = {
 
     var btn = $("startBtn"); btn.disabled = true; btn.textContent = "확인하는 중…";
     state.nickname = nick; setStore(localStorage, "hd_b_nick", nick);
-    post({ action: "check" }).then(function (res) {
+    var micReady = primeMic();
+    post({ action: "check" }).then(function (res) { return micReady.then(function () { return res; }); }).then(function (res) {
+      pauseListening();
       btn.disabled = false; btn.textContent = "소리 켜고 시작하기";
       if (!res.ok) {
         err.textContent = res.error === "bad_key" ? "링크가 올바르지 않아요. 안내받은 링크로 다시 들어와 주세요." : "연결하지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.";
