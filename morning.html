@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>하루닫기 아침 체크</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gothic+A1:wght@400;500;700;800&family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: the night app's sky turned to dawn; one short card of taps, done in 30 seconds. */
+:root {
+  color-scheme: dark;
+  --sky-top: #1a1646; --sky-mid: #3b2a78; --sky-low: #b3708c;
+  --card: rgba(255, 255, 255, 0.08); --card-line: rgba(255, 231, 210, 0.22);
+  --ink: #fff7f2; --muted: #e0cfe0;
+  --violet: #8b6cf6; --butter: #ffe7a3; --rose: #ff9db0; --danger: #ffd0c4;
+  --font: "Outfit", "Gothic A1", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body {
+  margin: 0; color: var(--ink); font-family: var(--font); font-size: 16px; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere;
+  background: var(--sky-top) linear-gradient(180deg, var(--sky-top) 0%, var(--sky-mid) 45%, var(--sky-low) 100%);
+}
+h1, h2, p { margin: 0; }
+.app { max-width: 480px; margin: 0 auto; padding: 20px 18px 40px; display: grid; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 18px; }
+.brand svg { width: 22px; height: 22px; }
+.sun-wrap { height: 92px; position: relative; overflow: hidden; }
+.sun { position: absolute; left: 50%; bottom: -36px; width: 84px; height: 84px; margin-left: -42px; border-radius: 50%; background: radial-gradient(circle, #fff6d0, var(--butter)); box-shadow: 0 0 40px 14px rgba(255, 231, 163, .45); animation: rise 3s ease-out both; }
+@keyframes rise { from { transform: translateY(40px); } to { transform: none; } }
+h1 { font-size: 26px; line-height: 1.3; font-weight: 800; text-align: center; text-wrap: balance; }
+.sub { text-align: center; color: var(--muted); font-size: 15px; }
+.panel { background: var(--card); border: 1px solid var(--card-line); border-radius: 22px; padding: 18px; display: grid; gap: 12px; }
+.panel legend, .panel .q { font-size: 15.5px; font-weight: 700; padding: 0; }
+.plan { background: linear-gradient(135deg, rgba(255, 231, 163, .22), rgba(255, 157, 176, .16)); border-color: rgba(255, 231, 163, .5); }
+.plan .tag { font-size: 12.5px; font-weight: 700; color: var(--butter); }
+.plan .line { font-size: 18px; font-weight: 800; line-height: 1.45; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset.panel { display: block; }
+fieldset.panel > legend { float: left; width: 100%; margin-bottom: 12px; }
+fieldset.panel > legend + * { clear: both; }
+fieldset.panel > .ends { margin-top: 8px; }
+.chips { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
+.chips label { position: relative; }
+.chips input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.chips span { display: grid; place-items: center; min-height: 48px; padding: 6px 8px; border-radius: 14px; border: 1px solid var(--card-line); font-size: 15px; color: var(--muted); text-align: center; line-height: 1.3; }
+.chips input:checked + span { background: #fff; color: #2a1f50; border-color: #fff; font-weight: 700; }
+.chips input:focus-visible + span { outline: 2px solid var(--butter); outline-offset: 2px; }
+.scale { display: grid; grid-template-columns: repeat(11, 1fr); gap: 4px; }
+.scale label { position: relative; }
+.scale input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.scale span { display: grid; place-items: center; height: 40px; border-radius: 10px; border: 1px solid var(--card-line); font-family: "Outfit", sans-serif; font-size: 14px; color: var(--muted); }
+.scale input:checked + span { background: #fff; color: #2a1f50; font-weight: 700; }
+.ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+input[type="text"], input[type="number"], textarea {
+  font: inherit; font-size: 16px; color: var(--ink); background: rgba(20, 14, 50, .45); border: 1px solid var(--card-line);
+  border-radius: 14px; padding: 11px 14px; width: 100%;
+}
+textarea { resize: vertical; min-height: 64px; }
+input::placeholder, textarea::placeholder { color: rgba(224, 207, 224, .6); }
+.price { display: grid; grid-template-columns: 1fr 130px; gap: 8px; align-items: center; font-size: 14.5px; }
+.price input { text-align: right; font-family: "Outfit", sans-serif; }
+.section-title { font-size: 17px; font-weight: 800; margin-top: 6px; }
+.hint { font-size: 12.5px; color: var(--muted); }
+.btn { appearance: none; border: 0; cursor: pointer; font: inherit; font-weight: 700; font-size: 17px; background: #fff; color: #2a1f50; padding: 16px 24px; border-radius: 999px; width: 100%; box-shadow: 0 10px 30px -10px rgba(0, 0, 0, .5); }
+.btn:disabled { opacity: .55; cursor: default; }
+.error { color: var(--danger); font-size: 14px; min-height: 1.4em; text-align: center; }
+.done { text-align: center; display: grid; gap: 10px; padding: 30px 0; }
+.done h2 { font-size: 26px; font-weight: 800; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--butter); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .sun { animation: none; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="bm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe7a3"/><stop offset="1" stop-color="#ff9db0"/></linearGradient></defs><path fill="url(#bm)" d="M20.5 14.6A9 9 0 0 1 9.4 3.5a9 9 0 1 0 11.1 11.1z"/></svg>하루닫기</div>
+  <div class="sun-wrap" aria-hidden="true"><span class="sun"></span></div>
+
+  <form id="form" novalidate style="display:grid;gap:16px">
+    <div>
+      <h1 id="hello">좋은 아침이에요</h1>
+      <p class="sub">어젯밤 이야기, 30초만 알려 주세요.</p>
+    </div>
+
+    <div class="panel" id="nickPanel">
+      <label class="q" for="nick">어젯밤 쓴 별명</label>
+      <input type="text" id="nick" maxlength="12" autocomplete="off" placeholder="예: 도토리">
+    </div>
+
+    <div class="panel plan" id="planCard" hidden>
+      <span class="tag">어젯밤 정한 내일 할 일</span>
+      <div class="line" id="planText"></div>
+    </div>
+
+    <fieldset class="panel">
+      <legend>어젯밤 잠드는 데 걸린 시간은 평소와 비교해 어땠나요?</legend>
+      <div class="chips">
+        <label><input type="radio" name="sleep_onset" value="빨랐다"><span>평소보다<br>빨랐어요</span></label>
+        <label><input type="radio" name="sleep_onset" value="비슷했다"><span>비슷했어요</span></label>
+        <label><input type="radio" name="sleep_onset" value="늦었다"><span>평소보다<br>늦었어요</span></label>
+      </div>
+    </fieldset>
+
+    <fieldset class="panel">
+      <legend id="actQ">어젯밤 하루닫기가 추천한 활동을 했나요?</legend>
+      <div class="chips">
+        <label><input type="radio" name="activity_done" value="예"><span>했어요</span></label>
+        <label><input type="radio" name="activity_done" value="아니오"><span>안 했어요</span></label>
+      </div>
+    </fieldset>
+
+    <fieldset class="panel">
+      <legend id="planQ">어제 정한 '내일 할 일'을 했나요?</legend>
+      <div class="chips">
+        <label><input type="radio" name="plan_done" value="예"><span>했어요</span></label>
+        <label><input type="radio" name="plan_done" value="아직"><span>아직이에요</span></label>
+        <label><input type="radio" name="plan_done" value="아니오"><span>안 할 거예요</span></label>
+      </div>
+    </fieldset>
+
+    <!-- 마지막 날에만 (링크 끝에 &last=1) -->
+    <div id="lastDay" hidden style="display:grid;gap:16px">
+      <p class="section-title">마지막으로 몇 가지만 더 (2분)</p>
+
+      <fieldset class="panel">
+        <legend>하루닫기를 친구에게 추천할 가능성은?</legend>
+        <div class="scale" id="npsScale"></div>
+        <div class="ends"><span>0 전혀 아님</span><span>10 꼭 추천</span></div>
+      </fieldset>
+
+      <fieldset class="panel">
+        <legend>화면 없이 말로만 대화한다면?</legend>
+        <div class="chips">
+          <label><input type="radio" name="voice_only" value="더 좋다"><span>더 좋아요</span></label>
+          <label><input type="radio" name="voice_only" value="비슷하다"><span>비슷해요</span></label>
+          <label><input type="radio" name="voice_only" value="별로다"><span>별로예요</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="panel">
+        <legend>내 수면 기록은 어떻게 보고 싶나요?</legend>
+        <div class="chips">
+          <label><input type="radio" name="sleep_record" value="매일 보고 싶다"><span>매일<br>보고 싶어요</span></label>
+          <label><input type="radio" name="sleep_record" value="주간 추세만"><span>주간 추세만</span></label>
+          <label><input type="radio" name="sleep_record" value="보고 싶지 않다"><span>안 보고<br>싶어요</span></label>
+        </div>
+      </fieldset>
+
+      <div class="panel">
+        <span class="q">한 달 이용료로 각각 얼마라고 생각하나요?</span>
+        <span class="hint">숫자만 적어 주세요 (원).</span>
+        <label class="price" for="p1">너무 싸서 품질이 의심되는 가격<input type="number" id="p1" inputmode="numeric" min="0" step="100" placeholder="0"></label>
+        <label class="price" for="p2">적당하다고 느끼는 가격<input type="number" id="p2" inputmode="numeric" min="0" step="100" placeholder="0"></label>
+        <label class="price" for="p3">비싸다고 느끼기 시작하는 가격<input type="number" id="p3" inputmode="numeric" min="0" step="100" placeholder="0"></label>
+        <label class="price" for="p4">너무 비싸서 안 쓸 가격<input type="number" id="p4" inputmode="numeric" min="0" step="100" placeholder="0"></label>
+      </div>
+
+      <div class="panel">
+        <label class="q" for="good">좋았던 점 하나</label>
+        <textarea id="good" maxlength="500" placeholder="자유롭게 적어 주세요"></textarea>
+        <label class="q" for="bad">불편했던 점 하나</label>
+        <textarea id="bad" maxlength="500" placeholder="자유롭게 적어 주세요"></textarea>
+      </div>
+    </div>
+
+    <div class="error" id="err" role="alert" aria-live="polite"></div>
+    <button class="btn" type="submit" id="send">보내기</button>
+  </form>
+
+  <div class="done" id="done" hidden>
+    <h2>고마워요</h2>
+    <p class="sub" id="doneText">오늘 하루도 잘 보내세요.</p>
+  </div>
+</div>
+
+<script>
+var CONFIG = { ENDPOINT: "https://script.google.com/macros/s/AKfycbxomnb1zQ0V6_yt3BpmSNa3heR4VQtmuy7KPntTQRgg-Yl5CXEOp2mMt5RdqH1vgx2GqA/exec" };
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var params = new URLSearchParams(location.search);
+  var key = (params.get("k") || "haru").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 20);
+  var last = params.get("last") === "1";
+  var ACT = { walk: "10분 산책", stretch: "가벼운 스트레칭", shower: "따뜻한 샤워", breathing: "4-7-8 호흡", relax: "근육 이완", meditation: "짧은 명상" };
+  function store(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  var deviceId = store("hd_b_device") || "";
+  var nick = (params.get("n") || store("hd_b_nick") || "").replace(/[\r\n\t"'`<>{}\[\]=+@]/g, "").trim().slice(0, 12);
+  var info = { plan: "", activity: "", night: "" };
+
+  if (nick) { $("nick").value = nick; $("nickPanel").hidden = true; }
+  if (last) { $("lastDay").hidden = false; }
+  for (var i = 0; i <= 10; i++) {
+    var l = document.createElement("label"), inp = document.createElement("input"), sp = document.createElement("span");
+    inp.type = "radio"; inp.name = "nps"; inp.value = String(i); sp.textContent = String(i);
+    l.appendChild(inp); l.appendChild(sp); $("npsScale").appendChild(l);
+  }
+  function callName(n) { return /님$/.test(n) ? n : n + "님"; }
+  function post(payload) {
+    if (!CONFIG.ENDPOINT) { console.log("[미리보기]", payload); return Promise.resolve({ ok: true, plan: "내일 오전 10시, 도서관에서 자소서 2번 문항 쓰기", activity: "breathing" }); }
+    payload.key = key; payload.nickname = $("nick").value.trim(); payload.device_id = deviceId;
+    return fetch(CONFIG.ENDPOINT, { method: "POST", credentials: "omit", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) })
+      .then(function (r) { return r.json(); }).catch(function () { return { ok: false, error: "network" }; });
+  }
+  function loadInfo() {
+    var n = $("nick").value.trim();
+    if (n) { $("hello").textContent = "좋은 아침이에요, " + callName(n); }
+    if (!n && !deviceId) { return; }
+    post({ action: "morning_info" }).then(function (r) {
+      if (!r || !r.ok) { return; }
+      info = { plan: r.plan || "", activity: r.activity || "", night: r.night || "" };
+      if (info.plan) { $("planText").textContent = info.plan; $("planCard").hidden = false; $("planQ").textContent = "위의 계획, 했나요?"; }
+      if (ACT[info.activity]) { $("actQ").textContent = "어젯밤 추천받은 '" + ACT[info.activity] + "', 했나요?"; }
+    });
+  }
+  loadInfo();
+  $("nick").addEventListener("change", loadInfo);
+
+  function val(name) { var x = document.querySelector('input[name="' + name + '"]:checked'); return x ? x.value : ""; }
+  $("form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var err = $("err"), n = $("nick").value.trim();
+    if (!n) { err.textContent = "어젯밤 쓴 별명을 적어 주세요."; $("nickPanel").hidden = false; $("nick").focus(); return; }
+    if (!val("sleep_onset") || !val("activity_done") || !val("plan_done")) { err.textContent = "세 가지 질문에 모두 답해 주세요."; return; }
+    err.textContent = "";
+    var btn = $("send"); btn.disabled = true; btn.textContent = "보내는 중…";
+    post({
+      action: "morning", night: info.night, plan: info.plan, user_agent: navigator.userAgent,
+      sleep_onset: val("sleep_onset"), activity_done: val("activity_done"), plan_done: val("plan_done"),
+      nps: last ? val("nps") : "", voice_only: last ? val("voice_only") : "", sleep_record: last ? val("sleep_record") : "",
+      price_too_cheap: last ? $("p1").value : "", price_fair: last ? $("p2").value : "", price_expensive: last ? $("p3").value : "", price_too_expensive: last ? $("p4").value : "",
+      good: last ? $("good").value : "", bad: last ? $("bad").value : ""
+    }).then(function (r) {
+      btn.disabled = false; btn.textContent = "보내기";
+      if (!r || !r.ok) { err.textContent = "보내지 못했어요. 잠시 뒤에 다시 눌러 주세요."; return; }
+      $("form").hidden = true; $("done").hidden = false;
+      $("doneText").textContent = last ? "이틀 동안 함께해 줘서 고마워요. 오늘 하루도 잘 보내세요." : "오늘 밤에도 하루닫기와 함께 하루를 닫아요.";
+      window.scrollTo(0, 0);
+    });
+  });
+})();
+</script>
+</body>
+</html>
