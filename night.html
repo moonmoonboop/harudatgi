@@ -334,7 +334,10 @@ var CONFIG = {
   var deviceId = getStore(localStorage, "hd_b_device");
   if (!deviceId) { deviceId = uid(); setStore(localStorage, "hd_b_device", deviceId); }
   var savedNick = getStore(localStorage, "hd_b_nick");
-  if (savedNick) { $("nick").value = savedNick; }
+  var linkNick = "";
+  try { linkNick = (new URLSearchParams(location.search).get("n") || "").replace(/[\r\n\t"'`<>{}\[\]=+@]/g, "").trim().slice(0, 12); } catch (e) {}
+  /* 팀원이 보낸 개인 링크(&n=별명)가 있으면 그 별명을 먼저 채운다: 밤·아침 기록을 같은 사람으로 묶기 위해 */
+  if (linkNick) { $("nick").value = linkNick; } else if (savedNick) { $("nick").value = savedNick; }
 
   var state = {
     nickname: "", session: "", startAt: 0, worryBefore: null,
