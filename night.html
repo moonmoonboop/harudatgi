@@ -352,9 +352,13 @@ var CONFIG = {
   function post(payload) {
     if (DEMO) { return Promise.resolve({ ok: true, demo: true }); }
     payload.key = linkKey; payload.nickname = state.nickname; payload.device_id = deviceId;
+    var ctrl = null, timer = null;
+    try { ctrl = new AbortController(); timer = setTimeout(function () { ctrl.abort(); }, 25000); } catch (e) {}
     return fetch(CONFIG.ENDPOINT, {
-      method: "POST", credentials: "omit", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload)
-    }).then(function (r) { return r.json(); }).catch(function () { return { ok: false, error: "network" }; });
+      method: "POST", credentials: "omit", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (r) { clearTimeout(timer); return r.json(); })
+      .catch(function () { clearTimeout(timer); return { ok: false, error: "network" }; });
   }
   function log(event, extra) {
     var p = {
@@ -400,7 +404,7 @@ var CONFIG = {
       if (finished) { return; }
       finished = true; clearTimeout(guard); clearInterval(poll);
       dbg("speak done (" + (why || "?") + ") " + ((Date.now() - startedAt) / 1000).toFixed(1) + "s");
-      if (my === speakId) { speaking = false; setStatus("idle"); }
+      if (my === speakId) { speaking = false; ttsEndAt = Date.now(); ring = []; setStatus("idle"); }
       if (done) { done(); }
     }
     if (!synth || !state.sound || !text) { if (done) { setTimeout(done, 0); } return; }
@@ -430,13 +434,14 @@ var CONFIG = {
       guard = setTimeout(function () { fin("guard"); }, 2500 + clean.length * 170);
     } catch (e) { fin("threw"); }
   }
-  function hush() { speakId++; speaking = false; try { if (synth) { synth.cancel(); } } catch (e) {} }
+  function hush() { if (speaking) { ttsEndAt = Date.now(); ring = []; } speakId++; speaking = false; try { if (synth) { synth.cancel(); } } catch (e) {} }
 
   /* ---------- voice in: the microphone stays open the whole conversation ----------
      한 번 허용하면 마이크를 계속 열어 둔다. 말소리가 시작되면 녹음하고, 1초 조용하면 끝난 것으로 보고
      녹음을 서버로 보내 받아 적기와 대답을 한 번에 받는다. 버튼을 다시 누를 필요가 없다. */
   var micOk = false, micOn = true, micError = "", audioCtx = null, micStream = null, micNode = null, listening = false;
-  var vad = { mode: "off", pre: [], chunks: [], speechMs: 0, voicedMs: 0, silenceMs: 0, totalMs: 0, noise: 0.004 };
+  var vad = { mode: "off", pre: [], chunks: [], speechMs: 0, voicedMs: 0, silenceMs: 0, totalMs: 0, noise: 0.004, peak: 0 };
+  var ring = [], ttsEndAt = 0;   /* 최근 1.2초 소리 (하루닫기가 말하는 동안 소리는 빼고) */
   var micBtn = $("micBtn"), statusEl = $("status"), msg = $("msg");
   var HAS_MIC = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext));
   if (!HAS_MIC) { micBtn.hidden = true; }
@@ -444,10 +449,10 @@ var CONFIG = {
 
   function setStatus(mode) {
     var t = "", live = false;
-    if (mode === "speaking") { t = "하루닫기가 말하고 있어요. 소리가 안 들리면 볼륨을 올려 주세요."; live = true; }
+    if (mode === "speaking") { t = "하루닫기가 말하고 있어요. 끝나면 바로 들을게요."; live = true; }
     else if (mode === "thinking") { t = "듣고 생각하는 중이에요."; }
-    else if (vad.mode === "recording") { t = "듣고 있어요. 말을 멈추면 1초 뒤에 대답해요."; live = true; }
-    else if (vad.mode === "armed") { t = "마이크가 켜져 있어요. 편하게 말해 주세요."; live = true; }
+    else if (vad.mode === "recording") { t = "말하는 중이에요. 멈추면 1초 뒤에 대답해요."; live = true; }
+    else if (vad.mode === "armed") { t = "듣고 있어요. 편하게 말해 주세요."; live = true; }
     else if (!HAS_MIC) { t = "이 브라우저는 마이크를 쓸 수 없어요. 글로 적어 주세요."; }
     else if (!micOk) { t = micError === "denied" ? "마이크가 허용되지 않았어요. 마이크 버튼을 눌러 허용하거나 글로 적어 주세요." : "마이크를 켜지 못했어요. 마이크 버튼을 눌러 다시 켜거나 글로 적어 주세요."; }
     else if (!micOn) { t = "마이크가 꺼져 있어요. 마이크 버튼을 눌러 켜거나 글로 적어 주세요."; }
@@ -507,29 +512,36 @@ var CONFIG = {
   }
   function onAudio(e) {
     lastAudioAt = Date.now();
-    var input = e.inputBuffer.getChannelData(0), sum = 0;
-    for (var i = 0; i < input.length; i++) { sum += input[i] * input[i]; }
+    var input = e.inputBuffer.getChannelData(0), sum = 0, zc = 0;
+    for (var i = 0; i < input.length; i++) { sum += input[i] * input[i]; if (i && (input[i] >= 0) !== (input[i - 1] >= 0)) { zc++; } }
     var rms = Math.sqrt(sum / input.length), ms = input.length / audioCtx.sampleRate * 1000;
-    if (vad.mode === "off") { return; }
-    micBtn.style.transform = "scale(" + (1 + Math.min(0.28, rms * 5)).toFixed(3) + ")";   /* 소리가 들어오면 버튼이 움직인다 */
-    var threshold = Math.max(0.014, vad.noise * 3.2);
-    var frame = new Float32Array(input);
+    var threshold = Math.max(0.012, vad.noise * 3);
+    var frame = new Float32Array(input), now = Date.now();
+    /* 마이크는 항상 살아 있다: 버튼이 소리에 맞춰 움직여서 켜져 있는 게 보인다 */
+    micBtn.style.transform = "scale(" + (1 + Math.min(0.3, rms * 5)).toFixed(3) + ")";
+    if (speaking || now - ttsEndAt < 150) { return; }                              /* 하루닫기 목소리는 듣지 않는다 */
+    var loud = rms > threshold;
+    ring.push({ f: frame, t: now, loud: loud, ms: ms }); while (ring.length && now - ring[0].t > 1200) { ring.shift(); }
+    if (vad.mode !== "recording" && !loud) { vad.noise = vad.noise * 0.96 + rms * 0.04; }   /* 주변 소음 수준을 계속 배운다 */
     if (vad.mode === "armed") {
-      vad.pre.push(frame); if (vad.pre.length > 12) { vad.pre.shift(); }          /* 말 시작 앞부분 0.5초 보관 */
-      if (rms > threshold) { vad.speechMs += ms; } else { vad.speechMs = 0; vad.noise = vad.noise * 0.95 + rms * 0.05; }
-      if (vad.speechMs >= 110) {
-        vad.mode = "recording"; vad.chunks = vad.pre.slice(); vad.pre = [];
-        vad.voicedMs = vad.speechMs; vad.silenceMs = 0; vad.totalMs = 0;
+      vad.speechMs = loud ? vad.speechMs + ms : 0;
+      if (vad.speechMs >= 120) {
+        /* 말 시작 직전 0.5초까지 붙인다 (첫 마디가 잘리지 않게) */
+        vad.mode = "recording";
+        vad.chunks = ring.filter(function (r) { return now - r.t <= 500 + vad.speechMs; }).map(function (r) { return r.f; });
+        vad.voicedMs = vad.speechMs; vad.silenceMs = 0; vad.totalMs = 0; vad.peak = rms;
         dbg("speech start (level " + rms.toFixed(3) + ", floor " + vad.noise.toFixed(3) + ")"); setStatus("idle");
       }
     } else if (vad.mode === "recording") {
-      vad.chunks.push(frame); vad.totalMs += ms;
-      if (rms > threshold * 0.75) { vad.silenceMs = 0; vad.voicedMs += ms; } else { vad.silenceMs += ms; }
+      vad.chunks.push(frame); vad.totalMs += ms; vad.peak = Math.max(vad.peak, rms);
+      /* 말이 끝났는지: 소음보다 확실히 크면 말하는 중, 아니면 조용한 것 */
+      var still = rms > Math.max(threshold * 0.7, vad.peak * 0.12);
+      if (still) { vad.silenceMs = 0; vad.voicedMs += ms; } else { vad.silenceMs += ms; }
       if (vad.silenceMs >= 1000 || vad.totalMs >= 45000) {
-        var chunks = vad.chunks, voiced = vad.voicedMs;
-        vad.mode = "off"; vad.chunks = []; listening = false; micBtn.style.transform = "";
-        dbg("speech end, voiced " + Math.round(voiced) + "ms");
-        if (voiced < 280) { startListening(); }                                   /* 기침, 잡음은 버린다 */
+        var chunks = vad.chunks, voiced = vad.voicedMs, peak = vad.peak;
+        vad.mode = "off"; vad.chunks = []; listening = false;
+        dbg("speech end, voiced " + Math.round(voiced) + "ms, peak " + peak.toFixed(3));
+        if (voiced < 350 || peak < threshold * 1.6) { startListening(); }       /* 기침, 잡음은 버리고 계속 듣는다 */
         else { submitAudio(encodeWav(chunks, audioCtx.sampleRate)); }
       }
     }
@@ -564,13 +576,15 @@ var CONFIG = {
       state.stage !== "close" && state.stage !== "crisis" && !$("screenChat").hidden;
   }
   function pauseListening() {
-    vad.mode = "off"; vad.chunks = []; vad.pre = []; listening = false; micBtn.style.transform = "";
+    vad.mode = "off"; vad.chunks = []; vad.pre = []; listening = false;
   }
   function startListening() {
     if (vad.mode === "armed" || vad.mode === "recording") { return; }
     if (!canListen()) { setStatus("idle"); return; }
     wakeAudio();
-    vad.mode = "armed"; vad.pre = []; vad.chunks = []; vad.speechMs = 0; listening = true;
+    vad.mode = "armed"; vad.pre = []; vad.chunks = []; listening = true;
+    vad.speechMs = 0;
+    for (var k = ring.length - 1; k >= 0 && ring[k].loud; k--) { vad.speechMs += ring[k].ms; }   /* 벌써 말하기 시작했다면 이어서 */
     dbg("listening"); setStatus("idle");
   }
   micBtn.addEventListener("click", function () {
